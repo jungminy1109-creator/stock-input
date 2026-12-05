@@ -67,6 +67,11 @@
   .band i { position:absolute; top:-4px; width:4px; height:16px; background:#fff; border-radius:2px; transform:translateX(-2px); }
   .bandlbl { display:flex; justify-content:space-between; font-size:11px; color:var(--mute); }
   details summary { cursor:pointer; color:var(--acc); font-size:13px; margin-top:6px; }
+  .xg { padding:5px 0; border-bottom:1px solid #1e293b; }
+  .xg summary { list-style:none; color:var(--tx); font-size:15px; margin:0; }
+  .xg summary::-webkit-details-marker { display:none; }
+  .xbar { height:8px; background:#0b1222; border-radius:4px; margin-top:4px; overflow:hidden; }
+  .xbar i { display:block; height:100%; border-radius:4px; }
   .chk { display:flex; justify-content:space-between; font-size:13px; padding:3px 0; border-bottom:1px solid #1e293b; }
   .warnline { color:var(--warn); font-size:12px; }
   .sub { font-size:12px; color:var(--mute); }
@@ -255,7 +260,8 @@ function statusAll(L, A) {
   // 자산 구성 (시장별 + 현금)
   const parts = [["국내", A.mk.KR, "#f87171"], ["미국", A.mk.US, "#60a5fa"], ["코인", A.mk.CRYPTO, "#fbbf24"], ["현금", L.cash_krw || 0, "#94a3b8"]]
     .filter(p => p[1] > 0);
-  if (L.total_krw > 0 && parts.length) h += `<div class="card"><b>자산 구성</b>
+  if (L.exposure) h += exposureView(L);
+  else if (L.total_krw > 0 && parts.length) h += `<div class="card"><b>자산 구성</b>
     <div class="meter">${parts.map(p => `<div style="width:${p[1] / L.total_krw * 100}%;background:${p[2]}"></div>`).join("")}</div>
     <div class="legend">${parts.map(p => `<span><span class="dot" style="background:${p[2]}"></span>${p[0]} ${(p[1] / L.total_krw * 100).toFixed(0)}%</span>`).join("")}</div></div>`;
   // 계좌별 요약 (누르면 그 계좌 화면)
@@ -288,6 +294,26 @@ function statusAll(L, A) {
     for (const s of watch) h += `<div class="card"><div class="row"><b>${esc(s.name)}</b><span>${price(s.market, s.price)}</span></div>${tags(s)}</div>`;
   }
   return h;
+}
+
+// 지수·테마별 노출: 여러 계좌에 흩어진 같은 지수 상품을 합쳐서 막대그래프로
+const CLS_COLOR = { 주식: "#f87171", 채권: "#60a5fa", 현금: "#94a3b8", 원자재: "#fbbf24", 코인: "#a78bfa", 기타: "#64748b" };
+function exposureView(L) {
+  const ex = L.exposure, mix = Object.entries(ex.asset_mix || {});
+  let h = `<div class="card"><b>자산 종류</b>
+    <div class="meter">${mix.map(([k, v]) => `<div style="width:${v.weight * 100}%;background:${CLS_COLOR[k] || "#64748b"}"></div>`).join("")}</div>
+    <div class="legend">${mix.map(([k, v]) => `<span><span class="dot" style="background:${CLS_COLOR[k] || "#64748b"}"></span>${k} ${(v.weight * 100).toFixed(0)}% <span class="sub">${won(v.value_krw)}</span></span>`).join("")}</div></div>`;
+  const gs = ex.groups || [], max = Math.max(...gs.map(g => g.weight), 0.0001);
+  h += `<div class="acct">지수·테마별 (계좌 합산 · 누르면 구성)</div><div class="card">`;
+  for (const g of gs) {
+    const col = CLS_COLOR[g.cls] || "#64748b";
+    h += `<details class="xg"><summary><div class="row"><span>${esc(g.name)} <span class="sub">${g.items.length}개</span></span>
+        <span><b>${(g.weight * 100).toFixed(1)}%</b> <span class="sub">${won(g.value_krw)}</span></span></div>
+        <div class="xbar"><i style="width:${g.weight / max * 100}%;background:${col}"></i></div></summary>
+      ${g.items.map(it => `<div class="row sub" style="padding:2px 0 2px 8px"><span>${esc(it.name)}${it.tag ? ` <span class="tag">${esc(it.tag)}</span>` : ""}${it.ratio < 1 ? ` <span class="tag">${Math.round(it.ratio * 100)}%만</span>` : ""}
+        <span class="mute">· ${it.accounts.map(esc).join(", ")}</span></span><span>${won(it.value_krw)}</span></div>`).join("")}</details>`;
+  }
+  return h + `<div class="sub" style="margin-top:6px">채권혼합형 ETF는 주식·채권 비율(대략)로 나눠 넣었습니다. 레버리지(2배·3배)는 실제 지수 노출이 금액보다 큽니다.</div></div>`;
 }
 
 function statusAccount(L, A, n) {
@@ -412,7 +438,7 @@ function vWatch() {
   if (!H) return `<div class="card empty">불러오는 중…</div>`;
   let h = `<div class="acct">현금 (계좌별 예수금 — 총자산 계산용)</div>`;
   H.cash.forEach((c, i) => h += `<div class="card row" onclick="editCash(${i})" style="cursor:pointer"><span>${esc(c.account)}</span>
-     <span>${c.currency === "USD" ? "$" + (+c.amount).toLocaleString() : (+c.amount).toLocaleString() + "원"}</span></div>`);
+     <span>${c.kind && c.kind !== "현금" ? `<span class="tag">${esc(c.kind)}</span> ` : ""}${c.currency === "USD" ? "$" + (+c.amount).toLocaleString() : (+c.amount).toLocaleString() + "원"}</span></div>`);
   h += `<button class="ghost small" onclick="editCash(-1)">+ 현금 추가</button>`;
   h += `<div class="acct">관심종목 (보유하지 않아도 매수 신호를 받을 종목)</div>`;
   H.watchlist.forEach((w, i) => h += `<div class="card row" onclick="editWatch(${i})" style="cursor:pointer"><span><b>${esc(w.name || w.symbol)}</b>
@@ -436,9 +462,11 @@ function editCash(i) {
   simpleDialog(i >= 0 ? "현금 수정" : "현금 추가",
     `<label>계좌 이름</label><input name="account" list="accts" value="${esc(c.account)}" required><datalist id="accts">${accountOptions()}</datalist>
      <div class="grid2"><div><label>금액</label><input name="amount" inputmode="decimal" value="${c.amount}" required></div>
-     <div><label>통화</label><select name="currency"><option ${c.currency !== "USD" ? "selected" : ""}>KRW</option><option ${c.currency === "USD" ? "selected" : ""}>USD</option></select></div></div>`,
+     <div><label>통화</label><select name="currency"><option ${c.currency !== "USD" ? "selected" : ""}>KRW</option><option ${c.currency === "USD" ? "selected" : ""}>USD</option></select></div></div>
+     <label>종류 (그래프에서 묶는 기준)</label><select name="kind">${["현금", "채권", "예금", "펀드", "디폴트옵션", "기타"].map(k => `<option ${(c.kind || "현금") === k ? "selected" : ""}>${k}</option>`).join("")}</select>`,
     f => { const a = Number(f.amount.value.replace(/,/g, "")); if (isNaN(a)) { toast("금액을 확인하세요"); return false; }
            const x = { account: f.account.value.trim(), amount: a, currency: f.currency.value };
+           if (f.kind.value !== "현금") x.kind = f.kind.value;
            i >= 0 ? H.cash[i] = x : H.cash.push(x); },
     i >= 0 ? () => H.cash.splice(i, 1) : null);
 }
