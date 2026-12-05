@@ -1,0 +1,421 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f172a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="robots" content="noindex">
+<title>주식가디언</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg">
+<style>
+  :root { --bg:#0f172a; --card:#1e293b; --line:#334155; --tx:#e2e8f0; --mute:#94a3b8;
+          --up:#f87171; --down:#60a5fa; --ok:#34d399; --warn:#fbbf24; --acc:#38bdf8; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--tx); font:15px/1.5 -apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif;
+         padding:0 0 calc(70px + env(safe-area-inset-bottom)); }
+  header { position:sticky; top:0; z-index:5; background:var(--bg); padding:12px 16px 8px; border-bottom:1px solid var(--line);
+           display:flex; align-items:center; gap:8px; }
+  header h1 { font-size:17px; margin:0; flex:1; }
+  main { padding:12px 14px; max-width:640px; margin:0 auto; }
+  .card { background:var(--card); border-radius:12px; padding:12px 14px; margin-bottom:10px; }
+  .row { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .mute { color:var(--mute); font-size:13px; }
+  .big { font-size:24px; font-weight:700; }
+  .up { color:var(--up); } .down { color:var(--down); }
+  .tag { display:inline-block; font-size:12px; padding:1px 7px; border-radius:99px; background:#334155; color:var(--tx); }
+  .tag.buy { background:#14532d; color:#bbf7d0; } .tag.sell { background:#7f1d1d; color:#fecaca; }
+  .tag.trend-상승 { color:var(--up); } .tag.trend-하락 { color:var(--down); }
+  button { font:inherit; border:0; border-radius:10px; padding:9px 14px; background:var(--acc); color:#0f172a; font-weight:600; cursor:pointer; }
+  button.ghost { background:transparent; color:var(--acc); border:1px solid var(--line); }
+  button.danger { background:transparent; color:var(--up); border:1px solid #7f1d1d; }
+  button.small { padding:5px 10px; font-size:13px; }
+  button:disabled { opacity:.5; }
+  label { display:block; font-size:13px; color:var(--mute); margin:8px 0 3px; }
+  input, select { width:100%; font:inherit; color:var(--tx); background:#0b1222; border:1px solid var(--line); border-radius:8px; padding:9px 10px; }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:0 10px; }
+  nav { position:fixed; bottom:0; left:0; right:0; display:flex; background:#0b1222; border-top:1px solid var(--line);
+        padding-bottom:env(safe-area-inset-bottom); z-index:5; }
+  nav button { flex:1; background:transparent; color:var(--mute); border-radius:0; padding:12px 0; font-weight:500; }
+  nav button.on { color:var(--acc); }
+  .bar { position:sticky; bottom:calc(58px + env(safe-area-inset-bottom)); display:flex; gap:8px; padding:10px 0; background:var(--bg); }
+  .bar button { flex:1; }
+  #toast { position:fixed; left:50%; top:14px; transform:translateX(-50%); background:#020617; border:1px solid var(--line);
+           padding:9px 14px; border-radius:10px; display:none; z-index:20; max-width:90%; }
+  dialog { background:var(--card); color:var(--tx); border:1px solid var(--line); border-radius:14px; width:min(94vw,460px); padding:16px; }
+  dialog::backdrop { background:rgba(0,0,0,.6); }
+  .acct { font-weight:700; margin:14px 2px 6px; color:var(--mute); font-size:13px; }
+  .empty { text-align:center; color:var(--mute); padding:28px 0; }
+  .err { color:var(--warn); font-size:13px; }
+  a { color:var(--acc); }
+</style>
+</head>
+<body>
+<header><h1>🛡️ 주식가디언</h1><span id="dirty" class="tag" style="display:none;background:#78350f">저장 안 됨</span></header>
+<main id="view"></main>
+<nav>
+  <button data-tab="status">현황</button>
+  <button data-tab="holdings">보유종목</button>
+  <button data-tab="watch">관심·현금</button>
+  <button data-tab="settings">설정</button>
+</nav>
+<div id="toast"></div>
+<dialog id="dlg"></dialog>
+
+<script>
+// ===================================================================== 설정·GitHub API
+// GitHub 토큰은 이 휴대폰 브라우저(localStorage)에만 저장되고, api.github.com 으로만 전송됩니다.
+const S = {
+  get(k, d = "") { return localStorage.getItem("sg_" + k) ?? d; },
+  set(k, v) { localStorage.setItem("sg_" + k, v); },
+};
+const conf = () => ({ owner: S.get("owner", location.hostname.endsWith(".github.io") ? location.hostname.split(".")[0] : ""), repo: S.get("repo", "stock-guardian"), token: S.get("token"), kakao: S.get("kakao") });
+const ready = () => { const c = conf(); return c.owner && c.repo && c.token; };
+
+async function gh(path, opt = {}) {
+  const c = conf();
+  const r = await fetch(`https://api.github.com/repos/${c.owner}/${c.repo}${path}`, {
+    ...opt, headers: { Authorization: `Bearer ${c.token}`, Accept: "application/vnd.github+json",
+                       "X-GitHub-Api-Version": "2022-11-28", ...(opt.headers || {}) } });
+  if (!r.ok) {
+    let m = ""; try { m = (await r.json()).message; } catch {}
+    const hint = { 401: "토큰이 틀렸거나 만료됨", 403: "토큰 권한 부족", 404: "저장소/파일 없음 또는 토큰에 이 저장소 권한 없음", 409: "다른 곳에서 먼저 수정됨", 422: "요청 형식 오류" }[r.status] || "";
+    throw new Error(`GitHub ${r.status} ${hint} ${m}`.trim());
+  }
+  return r.status === 204 ? null : r.json();
+}
+const b64dec = s => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\n/g, "")), c => c.charCodeAt(0)));
+const b64enc = s => { const b = new TextEncoder().encode(s); let x = ""; b.forEach(c => x += String.fromCharCode(c)); return btoa(x); };
+
+async function readFile(path) {
+  const d = await gh(`/contents/${path}?ref=main&t=${Date.now()}`);
+  return { text: b64dec(d.content), sha: d.sha };
+}
+
+// ===================================================================== 상태
+let H = null, sha = null, latest = null, dirty = false, tab = "status";
+const MK = { KR: "국내", US: "미국", CRYPTO: "코인" };
+
+function setDirty(v) { dirty = v; document.getElementById("dirty").style.display = v ? "" : "none"; }
+function toast(t, ms = 2600) { const e = document.getElementById("toast"); e.textContent = t; e.style.display = "block"; clearTimeout(e._t); e._t = setTimeout(() => e.style.display = "none", ms); }
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const won = v => Math.abs(v) >= 1e8 ? (v / 1e8).toFixed(2) + "억" : Math.round(v / 1e4).toLocaleString() + "만";
+const price = (m, v) => v == null ? "-" : m === "US" ? "$" + (+v).toLocaleString(undefined, { maximumFractionDigits: 2 }) : (+v).toLocaleString(undefined, { maximumFractionDigits: v < 100 ? 2 : 0 }) + "원";
+const avgText = r => (r.avg_krw || r.avg_currency === "KRW") ? Math.round(r.avg_price).toLocaleString() + "원" : price(r.market, r.avg_price);
+const pct = v => v == null ? "-" : (v >= 0 ? "+" : "") + (v * 100).toFixed(1) + "%";
+const cls = v => v > 0 ? "up" : v < 0 ? "down" : "";
+
+async function load() {
+  if (!ready()) return;
+  try {
+    const f = await readFile("holdings.json");
+    H = JSON.parse(f.text); sha = f.sha;
+    for (const k of ["holdings", "cash", "watchlist"]) H[k] = H[k] || [];
+    setDirty(false);
+  } catch (e) { toast("보유내역 불러오기 실패: " + e.message, 5000); }
+  try { latest = JSON.parse((await readFile("state/latest.json")).text); } catch { latest = null; }
+  render();
+}
+
+async function save() {
+  if (!H) return;
+  const btn = document.getElementById("saveBtn"); if (btn) btn.disabled = true;
+  try {
+    H.updated_at = new Date().toISOString();
+    const body = { message: "보유내역 수정 (입력 페이지)", content: b64enc(JSON.stringify(H, null, 2) + "\n"), sha, branch: "main" };
+    const r = await gh("/contents/holdings.json", { method: "PUT", body: JSON.stringify(body) });
+    sha = r.content.sha; setDirty(false);
+    toast("저장했습니다. 1~2분 뒤 분석 결과가 반영됩니다.");
+  } catch (e) {
+    toast(e.message.includes("409") ? "다른 곳에서 먼저 수정됐습니다. 새로고침 후 다시 입력하세요." : "저장 실패: " + e.message, 5000);
+  } finally { if (btn) btn.disabled = false; render(); }
+}
+
+async function dispatch(task, code = "") {
+  await gh("/actions/workflows/guardian.yml/dispatches", { method: "POST",
+    body: JSON.stringify({ ref: "main", inputs: { task, code } }) });
+}
+
+// ===================================================================== 화면: 현황
+function vStatus() {
+  if (!latest) return `<div class="card empty">아직 분석 결과가 없습니다.<br>보유종목을 저장하거나 아래 '지금 분석'을 누르세요.</div>${statusBar()}`;
+  const L = latest, ts = new Date(L.ts);
+  let h = `<div class="card">
+    <div class="mute">총자산 · ${ts.toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })} 기준</div>
+    <div class="big">${won(L.total_krw)}원</div>
+    <div class="${cls(L.pnl_krw)}">평가손익 ${won(L.pnl_krw)}원 (${pct(L.pnl_rate)})</div>
+    <div class="mute">평가 ${won(L.invested_krw)} · 현금 ${won(L.cash_krw)} · 환율 ${Math.round(L.usdkrw).toLocaleString()}</div></div>`;
+  const accts = Object.entries(L.accounts || {}).sort((a, b) => (b[1].value_krw + b[1].cash_krw) - (a[1].value_krw + a[1].cash_krw));
+  if (accts.length) h += `<div class="card">${accts.map(([n, a]) => `<div class="row"><span>${esc(n)}</span><span>${won(a.value_krw + a.cash_krw)}
+      ${a.cost_krw ? `<span class="${cls(a.value_krw - a.cost_krw)}">${pct(a.value_krw / a.cost_krw - 1)}</span>` : ""}</span></div>`).join("")}</div>`;
+  if ((L.errors || []).length) h += `<div class="card err">${L.errors.map(esc).join("<br>")}</div>`;
+  const sig = s => s.action === "BUY" ? `<span class="tag buy">매수 ${s.score}</span>` : s.action === "SELL" ? `<span class="tag sell">매도 ${s.score}</span>` : "";
+  const sym = Object.fromEntries((L.symbols || []).map(s => [s.market + ":" + s.symbol, s]));
+  for (const r of L.holdings || []) {
+    const s = sym[r.market + ":" + r.symbol] || {};
+    h += `<div class="card"><div class="row"><b>${esc(r.name)}</b><span class="${cls(r.pnl_rate)}">${pct(r.pnl_rate)}</span></div>
+      <div class="row mute"><span>${esc(r.account)} · ${r.qty}${r.market === "CRYPTO" ? "개" : "주"} · 비중 ${(r.weight * 100).toFixed(1)}%</span><span>${won(r.value_krw)}원</span></div>
+      <div class="row mute"><span>현재 ${price(r.market, r.price)} ${r.day_rate != null ? `<span class="${cls(r.day_rate)}">(${pct(r.day_rate)})</span>` : ""} · 평단 ${avgText(r)}</span></div>
+      <div style="margin-top:4px">${s.trend ? `<span class="tag trend-${s.trend}">추세 ${s.trend}</span>` : ""}
+        ${s.metrics?.rsi != null ? `<span class="tag">RSI ${s.metrics.rsi}</span>` : ""} ${sig(s)}
+        <span class="mute">${esc((s.reasons || [])[0] || (s.error ? "시세 오류" : ""))}</span></div></div>`;
+  }
+  const watch = (L.symbols || []).filter(s => !(L.holdings || []).some(r => r.market === s.market && r.symbol === s.symbol));
+  if (watch.length) {
+    h += `<div class="acct">관심종목</div>`;
+    for (const s of watch) h += `<div class="card"><div class="row"><b>${esc(s.name)}</b><span>${price(s.market, s.price)}</span></div>
+      <div>${s.trend ? `<span class="tag trend-${s.trend}">추세 ${s.trend}</span>` : ""} ${s.metrics?.rsi != null ? `<span class="tag">RSI ${s.metrics.rsi}</span>` : ""} ${sig(s)}
+      <span class="mute">${esc((s.reasons || [])[0] || (s.error ? "시세 오류" : ""))}</span></div></div>`;
+  }
+  return h + statusBar();
+}
+function statusBar() {
+  return `<div class="bar"><button class="ghost" onclick="load().then(()=>toast('새로고침했습니다'))">새로고침</button>
+    <button onclick="runNow()">지금 분석</button></div>`;
+}
+async function runNow() {
+  try { await dispatch("scan"); toast("분석을 시작했습니다. 1~2분 뒤 새로고침하세요."); }
+  catch (e) { toast("실행 실패: " + e.message, 5000); }
+}
+
+// ===================================================================== 화면: 보유종목
+function vHoldings() {
+  if (!H) return `<div class="card empty">불러오는 중…</div>`;
+  const groups = {};
+  H.holdings.forEach((r, i) => (groups[r.account || "기본"] ||= []).push([r, i]));
+  let h = "";
+  if (!H.holdings.length) h += `<div class="card empty">보유종목이 없습니다.<br>아래 '+ 종목 추가'를 누르세요.</div>`;
+  for (const [acct, list] of Object.entries(groups)) {
+    h += `<div class="acct">${esc(acct)}</div>`;
+    for (const [r, i] of list) h += `<div class="card" onclick="editHolding(${i})" style="cursor:pointer">
+      <div class="row"><b>${esc(r.name || r.symbol)}</b><span class="tag">${MK[r.market] || r.market}</span></div>
+      <div class="row mute"><span>${esc(r.symbol)} · ${r.qty}${r.market === "CRYPTO" ? "개" : "주"} · 평단 ${avgText(r)}</span></div>
+      ${r.memo ? `<div class="err">⚠️ ${esc(r.memo)} — 눌러서 종목코드를 확인하세요</div>` : ""}
+      ${(r.target || r.stop) ? `<div class="mute">${r.target ? "목표 " + price(r.market, r.target) : ""} ${r.stop ? "· 손절 " + price(r.market, r.stop) : ""}</div>` : ""}</div>`;
+  }
+  return h + `<div class="bar"><button class="ghost" onclick="importDialog()">📷 캡쳐로 불러오기</button><button class="ghost" onclick="editHolding(-1)">+ 종목 추가</button>
+    <button id="saveBtn" onclick="save()" ${dirty ? "" : "disabled"}>저장</button></div>`;
+}
+
+function accountOptions() {
+  const names = [...new Set([...H.holdings, ...H.cash].map(r => r.account).filter(Boolean))];
+  return names.map(n => `<option value="${esc(n)}">`).join("");
+}
+
+function editHolding(i) {
+  const r = i >= 0 ? H.holdings[i] : { account: "", market: "KR", symbol: "", name: "", qty: "", avg_price: "" };
+  const d = document.getElementById("dlg");
+  d.innerHTML = `<form method="dialog" id="f">
+    <b>${i >= 0 ? "종목 수정" : "종목 추가"}</b>
+    <label>계좌 이름 (예: 한국투자, 토스, 업비트)</label><input name="account" list="accts" value="${esc(r.account)}" required><datalist id="accts">${accountOptions()}</datalist>
+    <div class="grid2"><div><label>시장</label><select name="market">
+      ${Object.entries(MK).map(([k, v]) => `<option value="${k}" ${r.market === k ? "selected" : ""}>${v}</option>`).join("")}</select></div>
+      <div><label>종목코드</label><input name="symbol" value="${esc(r.symbol)}" required placeholder="005930 / QLD / BTC" autocapitalize="characters"></div></div>
+    <label>종목 이름</label><input name="name" value="${esc(r.name)}" placeholder="삼성전자">
+    <div class="grid2"><div><label>수량</label><input name="qty" inputmode="decimal" value="${r.qty ?? ""}" required></div>
+      <div><label id="avgL">평균단가</label><input name="avg_price" inputmode="decimal" value="${r.avg_price ?? ""}" required></div></div>
+    <div class="grid2"><div><label>목표가 (선택)</label><input name="target" inputmode="decimal" value="${r.target ?? ""}"></div>
+      <div><label>손절가 (선택)</label><input name="stop" inputmode="decimal" value="${r.stop ?? ""}"></div></div>
+    <label id="krwL" style="display:none"><input type="checkbox" name="avgkrw" style="width:auto" ${r.avg_currency === "KRW" ? "checked" : ""}> 평균단가를 원화로 입력 (앱이 원화로 보여 줄 때)</label>
+    <p class="mute" id="hint"></p>
+    <div class="row" style="margin-top:10px">${i >= 0 ? `<button type="button" class="danger" id="del">삭제</button>` : "<span></span>"}
+      <span><button type="button" class="ghost" id="cancel">취소</button> <button value="ok">확인</button></span></div></form>`;
+  const f = d.querySelector("#f"), hint = () => {
+    const m = f.market.value;
+    d.querySelector("#hint").textContent = m === "US" ? "미국주식 가격은 달러($)로 입력하세요. 예: QLD, CIBR"
+      : m === "CRYPTO" ? "업비트 원화마켓 기준. 예: BTC, ETH (KRW-BTC 형식도 가능)" : "6자리 종목코드. 예: 005930(삼성전자), 005935(삼성전자우)";
+  };
+  const krw = () => { d.querySelector("#krwL").style.display = f.market.value === "US" ? "" : "none"; };
+  f.market.onchange = () => { hint(); krw(); }; hint(); krw();
+  d.querySelector("#cancel").onclick = () => d.close();
+  if (i >= 0) d.querySelector("#del").onclick = () => { if (confirmDel(r.name)) { H.holdings.splice(i, 1); setDirty(true); d.close(); render(); } };
+  f.onsubmit = () => {
+    const n = v => v.trim() === "" ? null : Number(v.replace(/,/g, ""));
+    const x = { account: f.account.value.trim(), market: f.market.value, symbol: f.symbol.value.trim().toUpperCase(),
+                name: f.name.value.trim(), qty: n(f.qty.value), avg_price: n(f.avg_price.value), target: n(f.target.value), stop: n(f.stop.value) };
+    if ([x.qty, x.avg_price].some(v => v == null || isNaN(v)) || [x.target, x.stop].some(v => v != null && isNaN(v))) { toast("숫자를 확인하세요"); return false; }
+    if (!x.target) delete x.target; if (!x.stop) delete x.stop;
+    if (x.market === "US" && f.avgkrw.checked) x.avg_currency = "KRW";
+    if (r.memo && r.memo !== "코드 확인 필요") x.memo = r.memo;   // '코드 확인 필요'는 확인 후 저장하면 사라짐
+    if (i >= 0) H.holdings[i] = x; else H.holdings.push(x);
+    setDirty(true); render();
+  };
+  d.showModal();
+}
+// 삭제 확인은 브라우저 confirm 대신 두 번 누르기로
+let _delArm = 0;
+function confirmDel() { if (Date.now() - _delArm < 3000) return true; _delArm = Date.now(); toast("한 번 더 누르면 삭제합니다"); return false; }
+
+// ===================================================================== 화면: 관심종목·현금
+function vWatch() {
+  if (!H) return `<div class="card empty">불러오는 중…</div>`;
+  let h = `<div class="acct">현금 (계좌별 예수금 — 총자산 계산용)</div>`;
+  H.cash.forEach((c, i) => h += `<div class="card row" onclick="editCash(${i})" style="cursor:pointer"><span>${esc(c.account)}</span>
+     <span>${c.currency === "USD" ? "$" + (+c.amount).toLocaleString() : (+c.amount).toLocaleString() + "원"}</span></div>`);
+  h += `<button class="ghost small" onclick="editCash(-1)">+ 현금 추가</button>`;
+  h += `<div class="acct">관심종목 (보유하지 않아도 매수 신호를 받을 종목)</div>`;
+  H.watchlist.forEach((w, i) => h += `<div class="card row" onclick="editWatch(${i})" style="cursor:pointer"><span><b>${esc(w.name || w.symbol)}</b>
+     <span class="mute">${esc(w.symbol)}</span></span><span class="tag">${MK[w.market]}</span></div>`);
+  h += `<button class="ghost small" onclick="editWatch(-1)">+ 관심종목 추가</button>`;
+  return h + `<div class="bar"><button id="saveBtn" onclick="save()" ${dirty ? "" : "disabled"}>저장</button></div>`;
+}
+function simpleDialog(title, fields, onOk, onDel) {
+  const d = document.getElementById("dlg");
+  d.innerHTML = `<form method="dialog" id="f"><b>${title}</b>${fields}
+    <div class="row" style="margin-top:12px">${onDel ? `<button type="button" class="danger" id="del">삭제</button>` : "<span></span>"}
+    <span><button type="button" class="ghost" id="cancel">취소</button> <button value="ok">확인</button></span></div></form>`;
+  const f = d.querySelector("#f");
+  d.querySelector("#cancel").onclick = () => d.close();
+  if (onDel) d.querySelector("#del").onclick = () => { if (confirmDel()) { onDel(); setDirty(true); d.close(); render(); } };
+  f.onsubmit = () => { const r = onOk(f); if (r === false) return false; if (r !== "keep") setDirty(true); render(); };
+  d.showModal();
+}
+function editCash(i) {
+  const c = i >= 0 ? H.cash[i] : { account: "", amount: "", currency: "KRW" };
+  simpleDialog(i >= 0 ? "현금 수정" : "현금 추가",
+    `<label>계좌 이름</label><input name="account" list="accts" value="${esc(c.account)}" required><datalist id="accts">${accountOptions()}</datalist>
+     <div class="grid2"><div><label>금액</label><input name="amount" inputmode="decimal" value="${c.amount}" required></div>
+     <div><label>통화</label><select name="currency"><option ${c.currency !== "USD" ? "selected" : ""}>KRW</option><option ${c.currency === "USD" ? "selected" : ""}>USD</option></select></div></div>`,
+    f => { const a = Number(f.amount.value.replace(/,/g, "")); if (isNaN(a)) { toast("금액을 확인하세요"); return false; }
+           const x = { account: f.account.value.trim(), amount: a, currency: f.currency.value };
+           i >= 0 ? H.cash[i] = x : H.cash.push(x); },
+    i >= 0 ? () => H.cash.splice(i, 1) : null);
+}
+function editWatch(i) {
+  const w = i >= 0 ? H.watchlist[i] : { market: "KR", symbol: "", name: "" };
+  simpleDialog(i >= 0 ? "관심종목 수정" : "관심종목 추가",
+    `<div class="grid2"><div><label>시장</label><select name="market">${Object.entries(MK).map(([k, v]) => `<option value="${k}" ${w.market === k ? "selected" : ""}>${v}</option>`).join("")}</select></div>
+     <div><label>종목코드</label><input name="symbol" value="${esc(w.symbol)}" required autocapitalize="characters"></div></div>
+     <label>이름</label><input name="name" value="${esc(w.name)}">`,
+    f => { const x = { market: f.market.value, symbol: f.symbol.value.trim().toUpperCase(), name: f.name.value.trim() };
+           i >= 0 ? H.watchlist[i] = x : H.watchlist.push(x); },
+    i >= 0 ? () => H.watchlist.splice(i, 1) : null);
+}
+
+// ===================================================================== 캡쳐로 불러오기
+// 이미지를 줄여서 비공개 저장소 inbox/<id>/ 에 올리고 → GitHub Actions(import)가 Claude 로 판독해 반영
+function shrink(file, maxSide = 2000) {
+  return new Promise((ok, bad) => {
+    const img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, maxSide / Math.max(img.width, img.height));
+      const c = document.createElement("canvas"); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(img.src);
+      ok(c.toDataURL("image/jpeg", 0.88).split(",")[1]);
+    };
+    img.onerror = () => bad(new Error("이미지를 열 수 없습니다"));
+    img.src = URL.createObjectURL(file);
+  });
+}
+function importDialog() {
+  if (dirty) return toast("먼저 '저장'을 눌러 수정한 내용을 저장하세요");
+  simpleDialog("📷 계좌 캡쳐로 불러오기",
+    `<p class="mute">증권사 앱의 <b>보유종목(잔고) 화면</b>을 캡쳐해서 올리세요. 길면 여러 장 올려도 됩니다. 한 번에 <b>한 계좌</b>씩 올려 주세요.</p>
+     <label>계좌 이름</label><input name="account" list="accts" required placeholder="한국투자 / 토스 / 업비트"><datalist id="accts">${accountOptions()}</datalist>
+     <label>캡쳐 이미지</label><input name="files" type="file" accept="image/*" multiple required>
+     <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="replace" checked style="width:auto"> 캡쳐에 없는 종목은 이 계좌에서 빼기</label>
+     <p class="mute">판독은 Claude가 합니다. 1~2분 뒤 결과가 카톡으로 오고, 이 화면에도 반영됩니다. 목표가·손절가는 그대로 유지됩니다.</p>`,
+    f => { uploadCaptures(f.account.value.trim(), [...f.files.files], f.replace.checked); return "keep"; });
+}
+async function uploadCaptures(account, files, replace) {
+  if (!account || !files.length) return toast("계좌 이름과 이미지를 확인하세요");
+  const id = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14) + "-" + Math.random().toString(36).slice(2, 6);
+  try {
+    for (let i = 0; i < files.length; i++) {
+      toast(`캡쳐 올리는 중… ${i + 1}/${files.length}`, 60000);
+      await gh(`/contents/inbox/${id}/${String(i + 1).padStart(2, "0")}.jpg`, { method: "PUT",
+        body: JSON.stringify({ message: `캡쳐 업로드 (${account})`, content: await shrink(files[i]), branch: "main" }) });
+    }
+    await gh(`/contents/inbox/${id}/meta.json`, { method: "PUT", body: JSON.stringify({ message: `캡쳐 업로드 (${account})`,
+      content: b64enc(JSON.stringify({ account, replace, created_at: new Date().toISOString() })), branch: "main" }) });
+    await dispatch("import");
+    toast("올렸습니다. Claude가 읽는 중… (1~2분)", 8000);
+    pollImport(id);
+  } catch (e) { toast("업로드 실패: " + e.message, 6000); }
+}
+async function pollImport(id, tries = 0) {
+  if (tries > 20) return toast("아직 처리 중입니다. 잠시 뒤 새로고침하세요.", 5000);
+  await new Promise(r => setTimeout(r, 15000));
+  try {
+    const res = JSON.parse((await readFile(`state/imports/${id}/result.json`)).text);
+    if (res.ok) { toast(`반영 완료: ${res.changes.length ? res.changes.slice(0, 3).join(", ") : "변경 없음"}`, 8000); }
+    else toast("반영 실패: " + res.error, 8000);
+    await load();
+  } catch { pollImport(id, tries + 1); }
+}
+
+// ===================================================================== 화면: 설정
+function vSettings() {
+  const c = conf();
+  return `<div class="card"><b>GitHub 연결</b>
+    <p class="mute">보유내역이 저장되는 <b>비공개</b> 저장소와, 이 휴대폰에서만 쓸 토큰을 넣습니다. 토큰은 이 브라우저에만 저장됩니다.</p>
+    <label>GitHub 아이디</label><input id="s_owner" value="${esc(c.owner)}" autocapitalize="none">
+    <label>저장소 이름</label><input id="s_repo" value="${esc(c.repo)}" autocapitalize="none">
+    <label>토큰 (Fine-grained, 이 저장소만: Contents·Actions 읽기/쓰기)</label><input id="s_token" type="password" value="${esc(c.token)}" autocapitalize="none">
+    <label>카카오 REST API 키 (카카오 연결용)</label><input id="s_kakao" value="${esc(c.kakao)}" autocapitalize="none">
+    <div class="bar" style="position:static"><button onclick="saveSettings()">설정 저장</button></div></div>
+  <div class="card"><b>카카오톡 알림</b>
+    <p class="mute">카카오 로그인 후 자동으로 돌아와 연결됩니다. 약 2개월마다 다시 연결해야 할 수 있습니다 (아침 리포트로 미리 알려 드림).</p>
+    <div class="row"><button onclick="kakaoLogin()">카카오 연결</button><button class="ghost" onclick="testNotify()">알림 테스트</button></div></div>
+  <div class="card"><b>최근 실행</b><div id="runs" class="mute">불러오는 중…</div></div>
+  <div class="card mute">이 페이지 주소: ${esc(location.origin + location.pathname)}<br>
+    (카카오 개발자 콘솔의 Redirect URI와 GitHub Secret KAKAO_REDIRECT_URI 에 이 주소를 그대로 넣으세요)</div>`;
+}
+function saveSettings() {
+  for (const k of ["owner", "repo", "token", "kakao"]) S.set(k, document.getElementById("s_" + k).value.trim());
+  toast("저장했습니다"); load();
+}
+function kakaoLogin() {
+  const c = conf();
+  if (!c.kakao) return toast("카카오 REST API 키를 먼저 넣고 설정 저장을 누르세요");
+  const st = Math.random().toString(36).slice(2); S.set("kstate", st);
+  location.href = "https://kauth.kakao.com/oauth/authorize?" + new URLSearchParams({
+    client_id: c.kakao, redirect_uri: location.origin + location.pathname, response_type: "code", scope: "talk_message", state: st });
+}
+async function testNotify() {
+  try { await dispatch("test-notify"); toast("테스트 알림을 요청했습니다. 1~2분 안에 카톡이 옵니다."); }
+  catch (e) { toast("실패: " + e.message, 5000); }
+}
+async function loadRuns() {
+  const el = document.getElementById("runs"); if (!el) return;
+  try {
+    const d = await gh("/actions/runs?per_page=6");
+    const ko = { success: "✅ 성공", failure: "❌ 실패", cancelled: "취소", null: "⏳ 진행 중" };
+    el.innerHTML = d.workflow_runs.map(r => `<div class="row"><span>${new Date(r.created_at).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}
+      · ${({ schedule: "자동", push: "저장", workflow_dispatch: "수동" })[r.event] || r.event}</span>
+      <a href="${r.html_url}" target="_blank">${ko[r.conclusion] || r.conclusion}</a></div>`).join("") || "기록 없음";
+  } catch (e) { el.textContent = e.message; }
+}
+
+// ===================================================================== 라우팅
+function render() {
+  document.querySelectorAll("nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
+  const v = document.getElementById("view");
+  if (!ready() && tab !== "settings") { tab = "settings"; return render(); }
+  v.innerHTML = { status: vStatus, holdings: vHoldings, watch: vWatch, settings: vSettings }[tab]();
+  if (tab === "settings") loadRuns();
+}
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => { tab = b.dataset.tab; render(); window.scrollTo(0, 0); });
+window.addEventListener("beforeunload", e => { if (dirty) { e.preventDefault(); e.returnValue = ""; } });
+
+// 카카오 로그인에서 돌아온 경우: 인가코드를 GitHub Actions 로 넘겨 연결
+(async () => {
+  const q = new URLSearchParams(location.search);
+  if (q.get("code") || q.get("error")) {
+    history.replaceState(null, "", location.pathname);
+    if (q.get("error")) toast("카카오 로그인 취소/실패: " + q.get("error_description"), 5000);
+    else if (q.get("state") !== S.get("kstate")) toast("카카오 연결 요청이 올바르지 않습니다. 다시 시도하세요.", 5000);
+    else {
+      try { await dispatch("kakao-connect", q.get("code")); toast("카카오 연결 중… 1~2분 안에 '연결 완료' 카톡이 옵니다.", 6000); }
+      catch (e) { toast("연결 실패: " + e.message, 6000); }
+    }
+    tab = "settings";
+  }
+  render(); load();
+})();
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+</script>
+</body>
+</html>
