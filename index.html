@@ -57,6 +57,18 @@
   .legend { display:flex; flex-wrap:wrap; gap:4px 12px; font-size:12px; color:var(--mute); }
   .dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:4px; }
   .click { cursor:pointer; }
+  .tm { margin-top:8px; padding-top:8px; border-top:1px dashed var(--line); }
+  .zone { display:inline-block; font-size:13px; font-weight:700; padding:2px 9px; border-radius:99px; }
+  .z-strong_buy { background:#15803d; color:#fff; } .z-buy { background:#166534; color:#dcfce7; }
+  .z-breakout { background:#0e7490; color:#cffafe; } .z-watch { background:#78350f; color:#fde68a; }
+  .z-neutral { background:#334155; color:#e2e8f0; } .z-overheat { background:#9a3412; color:#ffedd5; }
+  .band { position:relative; height:8px; border-radius:4px; margin:10px 0 4px;
+          background:linear-gradient(90deg,#166534 0%,#334155 30%,#334155 70%,#9a3412 100%); }
+  .band i { position:absolute; top:-4px; width:4px; height:16px; background:#fff; border-radius:2px; transform:translateX(-2px); }
+  .bandlbl { display:flex; justify-content:space-between; font-size:11px; color:var(--mute); }
+  details summary { cursor:pointer; color:var(--acc); font-size:13px; margin-top:6px; }
+  .chk { display:flex; justify-content:space-between; font-size:13px; padding:3px 0; border-bottom:1px solid #1e293b; }
+  .warnline { color:var(--warn); font-size:12px; }
   .sub { font-size:12px; color:var(--mute); }
 </style>
 </head>
@@ -192,14 +204,45 @@ function vStatus() {
   const L = latest, A = aggregate(L);
   let h = chips(A.names);
   h += acctSel ? statusAccount(L, A, acctSel) : statusAll(L, A);
+  h += `<p class="sub" style="margin:14px 2px">매수 구간은 볼린저밴드·RSI 과매도 규칙으로 계산한 기계적 신호입니다.
+    보유 ETF·지수 11종목 10년 백테스트에서 아무 날이나 산 것보다 60일 뒤 수익이 평균적으로 좋았던 조건이지만, 수익을 보장하지 않습니다.</p>`;
   return h + statusBar();
 }
 const when = L => new Date(L.ts).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 const symInfo = L => Object.fromEntries((L.symbols || []).map(s => [s.market + ":" + s.symbol, s]));
-const sig = s => s.action === "BUY" ? `<span class="tag buy">매수 ${s.score}</span>` : s.action === "SELL" ? `<span class="tag sell">매도 ${s.score}</span>` : "";
-const tags = s => `<div style="margin-top:4px">${s.trend ? `<span class="tag trend-${s.trend}">추세 ${s.trend}</span>` : ""}
-  ${s.metrics?.rsi != null ? `<span class="tag">RSI ${s.metrics.rsi}</span>` : ""} ${sig(s)}
-  <span class="mute">${esc((s.reasons || [])[0] || (s.error ? "시세 오류" : ""))}</span></div>`;
+// 매수 타이밍 블록: 구간 배지 · 할 일 · 밴드 위치 · 가격대 · 과거 통계 · 근거
+const BUYZ = ["strong_buy", "buy", "breakout"];
+const ZORDER = { strong_buy: 0, buy: 1, breakout: 2, watch: 3, neutral: 4, overheat: 5 };
+function statsText(st) {
+  if (!st || !st.n) return "";
+  return `과거 ${st.years}년 매수구간 ${st.n}회 → ${st.horizon}일 뒤 평균 <b class="${cls(st.avg)}">${pct(st.avg)}</b>
+    (평소 ${pct(st.base_avg)}) · 오른 확률 ${Math.round(st.up * 100)}%`;
+}
+function tags(s) {
+  if (s.error) return `<div class="tm err">시세를 못 가져왔습니다 — 종목코드를 확인하세요</div>`;
+  if (!s.zone) return "";
+  const lv = s.levels || {}, m = s.market, st = s.stats || {};
+  const pos = Math.max(0, Math.min(1, s.pctb ?? 0.5)) * 100;
+  let h = `<div class="tm"><div class="row"><span class="zone z-${s.zone}">${esc(s.zone_name)}</span>
+      <span class="sub">RSI ${s.rsi ?? "-"} · 200일선 ${esc(s.trend || "-")}${s.since > 1 ? ` · ${s.since}일째` : ""}</span></div>
+    <div class="sub" style="margin-top:4px">${esc(s.advice || "")}</div>`;
+  if (lv.bb_lo != null) h += `<div class="band"><i style="left:${pos}%"></i></div>
+    <div class="bandlbl"><span>매수 시작 ${price(m, lv.bb_lo)}${lv.buy_gap != null ? ` (${pct(lv.buy_gap)})` : ""}</span>
+      <span>중심 ${price(m, lv.bb_mid)}</span><span>과열 ${price(m, lv.bb_up)}</span></div>`;
+  if (st.n) h += `<div class="sub" style="margin-top:6px">${statsText(st)}</div>
+    ${st.reliable ? "" : `<div class="warnline">⚠️ 이 종목은 과거에 이 신호가 평소보다 못했습니다 (참고만)</div>`}`;
+  if ((s.checks || []).length) h += `<details><summary>근거 보기</summary>
+    ${s.checks.map(c => `<div class="chk"><span>${c.ok ? "✅" : "▫️"} ${esc(c.k)}</span><span>${esc(c.v)}</span></div>
+      <div class="sub" style="margin-bottom:4px">${esc(c.d)}</div>`).join("")}</details>`;
+  return h + `</div>`;
+}
+function buyNow(L) {        // 지금 매수 구간인 종목 (보유·관심 모두)
+  const list = (L.symbols || []).filter(s => BUYZ.includes(s.zone)).sort((a, b) => ZORDER[a.zone] - ZORDER[b.zone]);
+  if (!list.length) return `<div class="card sub">지금 매수 구간(적극·분할·돌파)인 종목이 없습니다. 각 종목의 '매수 시작' 가격을 참고하세요.</div>`;
+  return `<div class="acct">🟢 지금 매수 구간</div><div class="card">${list.map(s => `<div class="row" style="padding:4px 0">
+    <span><span class="zone z-${s.zone}">${esc(s.zone_name)}</span> <b>${esc(s.name)}</b> <span class="sub">${s.held ? "보유" : "관심"}</span></span>
+    <span>${price(s.market, s.price)}</span></div>`).join("")}</div>`;
+}
 
 function statusAll(L, A) {
   let h = `<div class="card">
@@ -208,6 +251,7 @@ function statusAll(L, A) {
     <div class="row"><span class="${cls(L.pnl_krw)}">평가손익 ${signed(L.pnl_krw)}원 (${pct(L.pnl_rate)})</span>
       <span class="${cls(A.day)}">오늘 ${signed(A.day)}</span></div>
     <div class="mute">평가 ${won(L.invested_krw)} · 현금 ${won(L.cash_krw)} · 환율 ${Math.round(L.usdkrw).toLocaleString()}</div></div>`;
+  h += buyNow(L);
   // 자산 구성 (시장별 + 현금)
   const parts = [["국내", A.mk.KR, "#f87171"], ["미국", A.mk.US, "#60a5fa"], ["코인", A.mk.CRYPTO, "#fbbf24"], ["현금", L.cash_krw || 0, "#94a3b8"]]
     .filter(p => p[1] > 0);
