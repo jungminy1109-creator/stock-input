@@ -49,6 +49,15 @@
   .empty { text-align:center; color:var(--mute); padding:28px 0; }
   .err { color:var(--warn); font-size:13px; }
   a { color:var(--acc); }
+  .chips { display:flex; gap:6px; overflow-x:auto; scrollbar-width:none; position:sticky; top:47px; z-index:4;
+           background:var(--bg); margin:-12px -14px 8px; padding:10px 14px 8px; }
+  .chip { flex:none; background:var(--card); color:var(--mute); border:1px solid var(--line); padding:6px 13px; border-radius:99px; font-weight:500; }
+  .chip.on { background:var(--acc); color:#0f172a; border-color:var(--acc); font-weight:700; }
+  .meter { display:flex; height:10px; border-radius:6px; overflow:hidden; margin:8px 0 6px; background:#0b1222; }
+  .legend { display:flex; flex-wrap:wrap; gap:4px 12px; font-size:12px; color:var(--mute); }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:4px; }
+  .click { cursor:pointer; }
+  .sub { font-size:12px; color:var(--mute); }
 </style>
 </head>
 <body>
@@ -137,38 +146,129 @@ async function dispatch(task, code = "") {
     body: JSON.stringify({ ref: "main", inputs: { task, code } }) });
 }
 
+// ===================================================================== 계좌 선택 (전체 / 계좌별)
+let acctSel = S.get("acct", "");          // "" = 전체
+function pickAcct(n) { acctSel = n; S.set("acct", n); render(); window.scrollTo(0, 0); }
+function chips(names) {
+  if (acctSel && !names.includes(acctSel)) acctSel = "";
+  if (!names.length) return "";
+  return `<div class="chips">${["", ...names].map(n => `<button class="chip ${n === acctSel ? "on" : ""}" data-a="${esc(n)}"
+    onclick="pickAcct(this.dataset.a)">${n ? esc(n) : "전체"}</button>`).join("")}</div>`;
+}
+const unit = m => m === "CRYPTO" ? "개" : "주";
+const dayKrw = r => r.day_krw ?? (r.day_rate != null && r.day_rate > -1 ? r.value_krw - r.value_krw / (1 + r.day_rate) : 0);
+const signed = v => (v > 0 ? "+" : v < 0 ? "-" : "") + won(Math.abs(v));
+
+// latest.json 의 보유 행으로 계좌별·종목별 합계를 계산 (예전 형식의 latest.json 이어도 동작)
+function aggregate(L) {
+  const rows = L.holdings || [], acc = {}, pos = {};
+  const blank = () => ({ value: 0, cost: 0, cash: 0, day: 0, count: 0 });
+  for (const r of rows) {
+    const a = acc[r.account] ||= blank();
+    a.value += r.value_krw; a.cost += r.cost_krw; a.day += dayKrw(r); a.count++;
+    const p = pos[r.market + ":" + r.symbol] ||= { ...r, qty: 0, value_krw: 0, cost_krw: 0, day: 0, accts: [] };
+    p.qty += r.qty; p.value_krw += r.value_krw; p.cost_krw += r.cost_krw; p.day += dayKrw(r);
+    p.accts.push(r);
+  }
+  for (const [n, a] of Object.entries(L.accounts || {})) (acc[n] ||= blank()).cash = a.cash_krw || 0;
+  const total = L.total_krw || 0;
+  for (const a of Object.values(acc)) {
+    a.total = a.value + a.cash; a.pnl = a.value - a.cost; a.rate = a.cost ? a.value / a.cost - 1 : 0;
+    a.share = total ? a.total / total : 0;
+  }
+  for (const p of Object.values(pos)) {
+    p.pnl_rate = p.cost_krw ? p.value_krw / p.cost_krw - 1 : 0; p.weight = total ? p.value_krw / total : 0;
+  }
+  const mk = { KR: 0, US: 0, CRYPTO: 0 };
+  for (const r of rows) mk[r.market] = (mk[r.market] || 0) + r.value_krw;
+  return { acc, names: Object.keys(acc).sort((x, y) => acc[y].total - acc[x].total),
+           pos: Object.values(pos).sort((x, y) => y.value_krw - x.value_krw), mk, rows,
+           day: Object.values(acc).reduce((s, a) => s + a.day, 0) };
+}
+
 // ===================================================================== 화면: 현황
 function vStatus() {
   if (!latest) return `<div class="card empty">아직 분석 결과가 없습니다.<br>보유종목을 저장하거나 아래 '지금 분석'을 누르세요.</div>${statusBar()}`;
-  const L = latest, ts = new Date(L.ts);
+  const L = latest, A = aggregate(L);
+  let h = chips(A.names);
+  h += acctSel ? statusAccount(L, A, acctSel) : statusAll(L, A);
+  return h + statusBar();
+}
+const when = L => new Date(L.ts).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+const symInfo = L => Object.fromEntries((L.symbols || []).map(s => [s.market + ":" + s.symbol, s]));
+const sig = s => s.action === "BUY" ? `<span class="tag buy">매수 ${s.score}</span>` : s.action === "SELL" ? `<span class="tag sell">매도 ${s.score}</span>` : "";
+const tags = s => `<div style="margin-top:4px">${s.trend ? `<span class="tag trend-${s.trend}">추세 ${s.trend}</span>` : ""}
+  ${s.metrics?.rsi != null ? `<span class="tag">RSI ${s.metrics.rsi}</span>` : ""} ${sig(s)}
+  <span class="mute">${esc((s.reasons || [])[0] || (s.error ? "시세 오류" : ""))}</span></div>`;
+
+function statusAll(L, A) {
   let h = `<div class="card">
-    <div class="mute">총자산 · ${ts.toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })} 기준</div>
+    <div class="mute">전체 총자산 · ${when(L)} 기준</div>
     <div class="big">${won(L.total_krw)}원</div>
-    <div class="${cls(L.pnl_krw)}">평가손익 ${won(L.pnl_krw)}원 (${pct(L.pnl_rate)})</div>
+    <div class="row"><span class="${cls(L.pnl_krw)}">평가손익 ${signed(L.pnl_krw)}원 (${pct(L.pnl_rate)})</span>
+      <span class="${cls(A.day)}">오늘 ${signed(A.day)}</span></div>
     <div class="mute">평가 ${won(L.invested_krw)} · 현금 ${won(L.cash_krw)} · 환율 ${Math.round(L.usdkrw).toLocaleString()}</div></div>`;
-  const accts = Object.entries(L.accounts || {}).sort((a, b) => (b[1].value_krw + b[1].cash_krw) - (a[1].value_krw + a[1].cash_krw));
-  if (accts.length) h += `<div class="card">${accts.map(([n, a]) => `<div class="row"><span>${esc(n)}</span><span>${won(a.value_krw + a.cash_krw)}
-      ${a.cost_krw ? `<span class="${cls(a.value_krw - a.cost_krw)}">${pct(a.value_krw / a.cost_krw - 1)}</span>` : ""}</span></div>`).join("")}</div>`;
-  if ((L.errors || []).length) h += `<div class="card err">${L.errors.map(esc).join("<br>")}</div>`;
-  const sig = s => s.action === "BUY" ? `<span class="tag buy">매수 ${s.score}</span>` : s.action === "SELL" ? `<span class="tag sell">매도 ${s.score}</span>` : "";
-  const sym = Object.fromEntries((L.symbols || []).map(s => [s.market + ":" + s.symbol, s]));
-  for (const r of L.holdings || []) {
-    const s = sym[r.market + ":" + r.symbol] || {};
-    h += `<div class="card"><div class="row"><b>${esc(r.name)}</b><span class="${cls(r.pnl_rate)}">${pct(r.pnl_rate)}</span></div>
-      <div class="row mute"><span>${esc(r.account)} · ${r.qty}${r.market === "CRYPTO" ? "개" : "주"} · 비중 ${(r.weight * 100).toFixed(1)}%</span><span>${won(r.value_krw)}원</span></div>
-      <div class="row mute"><span>현재 ${price(r.market, r.price)} ${r.day_rate != null ? `<span class="${cls(r.day_rate)}">(${pct(r.day_rate)})</span>` : ""} · 평단 ${avgText(r)}</span></div>
-      <div style="margin-top:4px">${s.trend ? `<span class="tag trend-${s.trend}">추세 ${s.trend}</span>` : ""}
-        ${s.metrics?.rsi != null ? `<span class="tag">RSI ${s.metrics.rsi}</span>` : ""} ${sig(s)}
-        <span class="mute">${esc((s.reasons || [])[0] || (s.error ? "시세 오류" : ""))}</span></div></div>`;
+  // 자산 구성 (시장별 + 현금)
+  const parts = [["국내", A.mk.KR, "#f87171"], ["미국", A.mk.US, "#60a5fa"], ["코인", A.mk.CRYPTO, "#fbbf24"], ["현금", L.cash_krw || 0, "#94a3b8"]]
+    .filter(p => p[1] > 0);
+  if (L.total_krw > 0 && parts.length) h += `<div class="card"><b>자산 구성</b>
+    <div class="meter">${parts.map(p => `<div style="width:${p[1] / L.total_krw * 100}%;background:${p[2]}"></div>`).join("")}</div>
+    <div class="legend">${parts.map(p => `<span><span class="dot" style="background:${p[2]}"></span>${p[0]} ${(p[1] / L.total_krw * 100).toFixed(0)}%</span>`).join("")}</div></div>`;
+  // 계좌별 요약 (누르면 그 계좌 화면)
+  if (A.names.length) {
+    h += `<div class="acct">계좌별 (누르면 계좌 상세)</div><div class="card">`;
+    h += A.names.map(n => { const a = A.acc[n]; return `<div class="click" data-a="${esc(n)}" onclick="pickAcct(this.dataset.a)" style="padding:6px 0;border-bottom:1px solid var(--line)">
+      <div class="row"><b>${esc(n)}</b><span>${won(a.total)}원 <span class="mute">${(a.share * 100).toFixed(0)}%</span></span></div>
+      <div class="row sub"><span>${a.count}종목${a.cash ? " · 현금 " + won(a.cash) : ""}</span>
+        <span>${a.cost ? `<span class="${cls(a.pnl)}">${pct(a.rate)}</span> · ` : ""}오늘 <span class="${cls(a.day)}">${signed(a.day)}</span></span></div></div>`; }).join("");
+    h += `</div>`;
   }
-  const watch = (L.symbols || []).filter(s => !(L.holdings || []).some(r => r.market === s.market && r.symbol === s.symbol));
+  if ((L.errors || []).length) h += `<div class="card err">${L.errors.map(esc).join("<br>")}</div>`;
+  // 종목별 (여러 계좌 합산)
+  const sym = symInfo(L);
+  if (A.pos.length) h += `<div class="acct">종목별 · 전체 계좌 합산</div>`;
+  for (const p of A.pos) {
+    const s = sym[p.market + ":" + p.symbol] || {};
+    const avg = p.qty ? p.cost_krw / p.qty : 0;
+    h += `<div class="card"><div class="row"><b>${esc(p.name)}</b><span class="${cls(p.pnl_rate)}">${pct(p.pnl_rate)}</span></div>
+      <div class="row mute"><span>${+p.qty.toFixed(8)}${unit(p.market)} · 비중 ${(p.weight * 100).toFixed(1)}%</span><span>${won(p.value_krw)}원</span></div>
+      <div class="row mute"><span>현재 ${price(p.market, p.price)} ${p.day_rate != null ? `<span class="${cls(p.day_rate)}">(${pct(p.day_rate)})</span>` : ""}
+        · 평단 ${Math.round(avg).toLocaleString()}원</span></div>
+      ${p.accts.length > 1 ? `<div class="sub">${p.accts.map(r => `${esc(r.account)} ${r.qty}${unit(r.market)} <span class="${cls(r.pnl_rate)}">${pct(r.pnl_rate)}</span>`).join(" · ")}</div>`
+        : `<div class="sub">${esc(p.accts[0].account)}</div>`}
+      ${tags(s)}</div>`;
+  }
+  const watch = (L.symbols || []).filter(s => !A.rows.some(r => r.market === s.market && r.symbol === s.symbol));
   if (watch.length) {
     h += `<div class="acct">관심종목</div>`;
-    for (const s of watch) h += `<div class="card"><div class="row"><b>${esc(s.name)}</b><span>${price(s.market, s.price)}</span></div>
-      <div>${s.trend ? `<span class="tag trend-${s.trend}">추세 ${s.trend}</span>` : ""} ${s.metrics?.rsi != null ? `<span class="tag">RSI ${s.metrics.rsi}</span>` : ""} ${sig(s)}
-      <span class="mute">${esc((s.reasons || [])[0] || (s.error ? "시세 오류" : ""))}</span></div></div>`;
+    for (const s of watch) h += `<div class="card"><div class="row"><b>${esc(s.name)}</b><span>${price(s.market, s.price)}</span></div>${tags(s)}</div>`;
   }
-  return h + statusBar();
+  return h;
+}
+
+function statusAccount(L, A, n) {
+  const a = A.acc[n], sym = symInfo(L);
+  const rows = A.rows.filter(r => r.account === n);
+  let h = `<div class="card">
+    <div class="mute">${esc(n)} · ${when(L)} 기준</div>
+    <div class="big">${won(a.total)}원</div>
+    <div class="row"><span class="${cls(a.pnl)}">평가손익 ${signed(a.pnl)}원 (${pct(a.rate)})</span>
+      <span class="${cls(a.day)}">오늘 ${signed(a.day)}</span></div>
+    <div class="mute">전체의 ${(a.share * 100).toFixed(1)}% · 평가 ${won(a.value)} · 매입 ${won(a.cost)} · 현금 ${won(a.cash)}</div></div>`;
+  if (!rows.length) h += `<div class="card empty">이 계좌에 보유종목이 없습니다.</div>`;
+  for (const r of rows) {
+    const s = sym[r.market + ":" + r.symbol] || {};
+    const w = a.total ? r.value_krw / a.total : 0;
+    const elsewhere = A.rows.filter(x => x.account !== n && x.market === r.market && x.symbol === r.symbol);
+    h += `<div class="card"><div class="row"><b>${esc(r.name)}</b><span class="${cls(r.pnl_rate)}">${pct(r.pnl_rate)}</span></div>
+      <div class="row mute"><span>${r.qty}${unit(r.market)} · 계좌 내 비중 ${(w * 100).toFixed(1)}%</span><span>${won(r.value_krw)}원</span></div>
+      <div class="row mute"><span>현재 ${price(r.market, r.price)} ${r.day_rate != null ? `<span class="${cls(r.day_rate)}">(${pct(r.day_rate)})</span>` : ""} · 평단 ${avgText(r)}</span>
+        <span class="${cls(r.pnl_krw)}">${signed(r.pnl_krw)}</span></div>
+      ${(r.target || r.stop) ? `<div class="sub">${r.target ? "목표 " + price(r.market, r.target) : ""} ${r.stop ? "· 손절 " + price(r.market, r.stop) : ""}</div>` : ""}
+      ${elsewhere.length ? `<div class="sub">다른 계좌에도 보유: ${elsewhere.map(x => `${esc(x.account)} ${x.qty}${unit(x.market)}`).join(", ")}</div>` : ""}
+      ${tags(s)}</div>`;
+  }
+  return h + `<button class="ghost small" onclick="tab='holdings';render()">이 계좌 종목 편집 →</button>`;
 }
 function statusBar() {
   return `<div class="bar"><button class="ghost" onclick="load().then(()=>toast('새로고침했습니다'))">새로고침</button>
@@ -184,10 +284,18 @@ function vHoldings() {
   if (!H) return `<div class="card empty">불러오는 중…</div>`;
   const groups = {};
   H.holdings.forEach((r, i) => (groups[r.account || "기본"] ||= []).push([r, i]));
-  let h = "";
+  const names = [...new Set([...Object.keys(groups), ...H.cash.map(c => c.account).filter(Boolean)])];
+  const A = latest ? aggregate(latest) : null;
+  if (A) names.sort((x, y) => (A.acc[y]?.total || 0) - (A.acc[x]?.total || 0));
+  let h = chips(names);
   if (!H.holdings.length) h += `<div class="card empty">보유종목이 없습니다.<br>아래 '+ 종목 추가'를 누르세요.</div>`;
-  for (const [acct, list] of Object.entries(groups)) {
-    h += `<div class="acct">${esc(acct)}</div>`;
+  for (const acct of names) {
+    if (acctSel && acct !== acctSel) continue;
+    const list = groups[acct] || [], a = A?.acc[acct];
+    const cash = H.cash.filter(c => c.account === acct);
+    h += `<div class="row acct"><span>${esc(acct)} · ${list.length}종목${a ? ` · ${won(a.total)}원` : ""}</span>
+      ${acctSel ? `<button class="ghost small" data-a="${esc(acct)}" onclick="renameAccount(this.dataset.a)">계좌 이름 바꾸기</button>` : ""}</div>`;
+    if (acctSel && cash.length) h += `<div class="card row"><span class="mute">현금</span><span>${cash.map(c => c.currency === "USD" ? "$" + (+c.amount).toLocaleString() : (+c.amount).toLocaleString() + "원").join(" + ")}</span></div>`;
     for (const [r, i] of list) h += `<div class="card" onclick="editHolding(${i})" style="cursor:pointer">
       <div class="row"><b>${esc(r.name || r.symbol)}</b><span class="tag">${MK[r.market] || r.market}</span></div>
       <div class="row mute"><span>${esc(r.symbol)} · ${r.qty}${r.market === "CRYPTO" ? "개" : "주"} · 평단 ${avgText(r)}</span></div>
@@ -198,13 +306,21 @@ function vHoldings() {
     <button id="saveBtn" onclick="save()" ${dirty ? "" : "disabled"}>저장</button></div>`;
 }
 
+function renameAccount(old) {
+  simpleDialog("계좌 이름 바꾸기",
+    `<p class="mute">'${esc(old)}' 계좌의 보유종목과 현금에 붙은 이름을 한꺼번에 바꿉니다. 다른 계좌와 같은 이름을 넣으면 두 계좌가 합쳐집니다.</p>
+     <label>새 이름</label><input name="nm" value="${esc(old)}" required>`,
+    f => { const nm = f.nm.value.trim(); if (!nm || nm === old) return "keep";
+           for (const r of [...H.holdings, ...H.cash]) if ((r.account || "기본") === old) r.account = nm;
+           acctSel = nm; S.set("acct", nm); toast("이름을 바꿨습니다. '저장'을 눌러야 반영됩니다."); });
+}
 function accountOptions() {
   const names = [...new Set([...H.holdings, ...H.cash].map(r => r.account).filter(Boolean))];
   return names.map(n => `<option value="${esc(n)}">`).join("");
 }
 
 function editHolding(i) {
-  const r = i >= 0 ? H.holdings[i] : { account: "", market: "KR", symbol: "", name: "", qty: "", avg_price: "" };
+  const r = i >= 0 ? H.holdings[i] : { account: acctSel, market: "KR", symbol: "", name: "", qty: "", avg_price: "" };
   const d = document.getElementById("dlg");
   d.innerHTML = `<form method="dialog" id="f">
     <b>${i >= 0 ? "종목 수정" : "종목 추가"}</b>
@@ -272,7 +388,7 @@ function simpleDialog(title, fields, onOk, onDel) {
   d.showModal();
 }
 function editCash(i) {
-  const c = i >= 0 ? H.cash[i] : { account: "", amount: "", currency: "KRW" };
+  const c = i >= 0 ? H.cash[i] : { account: acctSel, amount: "", currency: "KRW" };
   simpleDialog(i >= 0 ? "현금 수정" : "현금 추가",
     `<label>계좌 이름</label><input name="account" list="accts" value="${esc(c.account)}" required><datalist id="accts">${accountOptions()}</datalist>
      <div class="grid2"><div><label>금액</label><input name="amount" inputmode="decimal" value="${c.amount}" required></div>
@@ -313,7 +429,7 @@ function importDialog() {
   if (dirty) return toast("먼저 '저장'을 눌러 수정한 내용을 저장하세요");
   simpleDialog("📷 계좌 캡쳐로 불러오기",
     `<p class="mute">증권사 앱의 <b>보유종목(잔고) 화면</b>을 캡쳐해서 올리세요. 길면 여러 장 올려도 됩니다. 한 번에 <b>한 계좌</b>씩 올려 주세요.</p>
-     <label>계좌 이름</label><input name="account" list="accts" required placeholder="한국투자 / 토스 / 업비트"><datalist id="accts">${accountOptions()}</datalist>
+     <label>계좌 이름</label><input name="account" list="accts" value="${esc(acctSel)}" required placeholder="한국투자 / 토스 / 업비트"><datalist id="accts">${accountOptions()}</datalist>
      <label>캡쳐 이미지</label><input name="files" type="file" accept="image/*" multiple required>
      <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="replace" checked style="width:auto"> 캡쳐에 없는 종목은 이 계좌에서 빼기</label>
      <p class="mute">판독은 Claude가 합니다. 1~2분 뒤 결과가 카톡으로 오고, 이 화면에도 반영됩니다. 목표가·손절가는 그대로 유지됩니다.</p>`,
